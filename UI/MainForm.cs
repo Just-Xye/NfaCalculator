@@ -4,28 +4,36 @@ namespace NfaDemo;
 
 // ─────────────────────────────────────────────────────────────
 // PART 5 – THE WINDOW
-// Pure UI: build the controls, call the NFA, print the results.
+// Pure UI: build the controls, call the NFA, show the results.
 // No automata logic lives here.
+//
+//   Left : text trace of the active states, step by step
+//   Right: tab 1 = NFA diagram (with a step slider)
+//          tab 2 = every way to group the operations
 // ─────────────────────────────────────────────────────────────
 public sealed class MainForm : Form
 {
     private readonly Nfa _nfa;
     private readonly NfaSimulator _simulator;
+    private SimulationResult? _lastResult;
 
     private readonly TextBox _input = new();
     private readonly Label _verdict = new();
     private readonly TextBox _trace = new();
     private readonly TextBox _orders = new();
-    private readonly TextBox _table = new();
+
+    private readonly NfaDiagram _diagram;
+    private readonly TrackBar _stepSlider = new();
+    private readonly Label _stepLabel = new();
 
     public MainForm()
     {
         // Build the machine once, reuse it for every keystroke.
         _nfa = new NfaBuilder().BuildArithmeticExpression();
         _simulator = new NfaSimulator(_nfa);
+        _diagram = new NfaDiagram(_nfa);
 
         BuildLayout();
-        _table.Text = DescribeNfa();
 
         _input.Text = "3 + 4 * 2 - 6 / 3";   // starter example
         Evaluate();
@@ -36,7 +44,7 @@ public sealed class MainForm : Form
     private void BuildLayout()
     {
         Text = "NFA – Arithmetic Expression Recognizer";
-        Size = new Size(1100, 700);
+        Size = new Size(1400, 800);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 10);
 
@@ -68,28 +76,63 @@ public sealed class MainForm : Form
         traceGroup.Controls.Add(_trace);
 
         // Right: tabs
-        StyleOutput(_orders);
-        StyleOutput(_table);
         var tabs = new TabControl { Dock = DockStyle.Fill };
-        var ordersTab = new TabPage("Orders of operations");
-        var tableTab = new TabPage("NFA transition table");
-        ordersTab.Controls.Add(_orders);
-        tableTab.Controls.Add(_table);
-        tabs.TabPages.Add(ordersTab);
-        tabs.TabPages.Add(tableTab);
+        tabs.TabPages.Add(BuildDiagramTab());
+        tabs.TabPages.Add(BuildOrdersTab());
 
-        var split = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            SplitterDistance = 520
-        };
+        var split = new SplitContainer { Dock = DockStyle.Fill };
         split.Panel1.Controls.Add(traceGroup);
         split.Panel2.Controls.Add(tabs);
+        Load += (_, _) => split.SplitterDistance = 440;   // needs the real window size first
 
         // Order matters for docking: Fill first, then Top controls.
         Controls.Add(split);
         Controls.Add(_verdict);
         Controls.Add(inputRow);
+    }
+
+    private TabPage BuildDiagramTab()
+    {
+        _diagram.Dock = DockStyle.Fill;
+
+        // Step slider: scrub through the input one character at a time.
+        _stepSlider.Dock = DockStyle.Top;
+        _stepSlider.Height = 40;
+        _stepSlider.TickStyle = TickStyle.BottomRight;
+        _stepSlider.ValueChanged += (_, _) => ShowStep();
+
+        _stepLabel.Dock = DockStyle.Top;
+        _stepLabel.Height = 28;
+        _stepLabel.Font = new Font("Segoe UI", 10, FontStyle.Bold);
+        _stepLabel.TextAlign = ContentAlignment.MiddleLeft;
+
+        var legend = new Label
+        {
+            Dock = DockStyle.Fill,
+            Font = new Font("Segoe UI", 9),
+            ForeColor = Color.DimGray,
+            Text = "Gold = active state  |  Solid blue arrow = consumes the labelled character  |  " +
+                   "Dashed grey arrow = ε (free move)  |  Double circle = accept  |  " +
+                   "Ctrl + mouse wheel = zoom"
+        };
+
+        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 110 };
+        bottom.Controls.Add(legend);        // Fill first...
+        bottom.Controls.Add(_stepSlider);   // ...then the Top controls
+        bottom.Controls.Add(_stepLabel);
+
+        var page = new TabPage("NFA diagram");
+        page.Controls.Add(_diagram);        // Fill first
+        page.Controls.Add(bottom);
+        return page;
+    }
+
+    private TabPage BuildOrdersTab()
+    {
+        StyleOutput(_orders);
+        var page = new TabPage("Orders of operations");
+        page.Controls.Add(_orders);
+        return page;
     }
 
     private static void StyleOutput(TextBox box)
@@ -108,12 +151,31 @@ public sealed class MainForm : Form
     private void Evaluate()
     {
         var result = _simulator.Run(_input.Text);
+        _lastResult = result;
 
         ShowVerdict(result);
         _trace.Text = DescribeTrace(result);
         _orders.Text = result.Accepted
             ? DescribeOrders(_input.Text)
             : "Enter a valid expression to see how its operations can be grouped.";
+
+        // Slider: one notch per step, parked on the last one.
+        _stepSlider.Maximum = result.Steps.Count - 1;
+        _stepSlider.Value = _stepSlider.Maximum;
+        ShowStep();
+    }
+
+    /// <summary>Light up the states that were active at the chosen step.</summary>
+    private void ShowStep()
+    {
+        if (_lastResult is null) return;
+
+        int i = Math.Clamp(_stepSlider.Value, 0, _lastResult.Steps.Count - 1);
+        var step = _lastResult.Steps[i];
+
+        _diagram.ShowActive(step.Active);
+        _stepLabel.Text =
+            $"Step {i} of {_lastResult.Steps.Count - 1}: {step.Description}   →   {step.Active.Count} active state(s)";
     }
 
     private void ShowVerdict(SimulationResult result)
@@ -181,24 +243,6 @@ public sealed class MainForm : Form
         foreach (var g in groupings)
             sb.AppendLine($"  {g.Text,-35} = {OrderOfOperations.Format(g.Value)}");
 
-        return sb.ToString();
-    }
-
-    private string DescribeNfa()
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"States: {_nfa.States.Count}");
-        sb.AppendLine($"Start : {_nfa.Start}");
-        sb.AppendLine($"Accept: {_nfa.Accept}");
-        sb.AppendLine();
-
-        foreach (var s in _nfa.States)
-        {
-            string tag = s == _nfa.Start ? " (start)" : s.IsAccepting ? " (accept)" : "";
-            sb.AppendLine($"{s}{tag}");
-            foreach (var t in s.Transitions)
-                sb.AppendLine($"    --{t.Label}--> {t.Target}");
-        }
         return sb.ToString();
     }
 }
